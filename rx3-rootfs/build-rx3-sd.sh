@@ -59,6 +59,10 @@ for so in touchshim-rx3 knobshim-flx4 audioshim-rx3 uishim-rx3; do install -m 75
 install -m 755 $REPO/rx3-rootfs/shims/hubtool.so $R/usr/lib/hubtool.so   # FLX4 port power-cycle at boot (not preloaded)
 mkdir -p $R/root/wand
 install -m 755 $REPO/rx3-rootfs/usb-bridge.sh $REPO/rx3-rootfs/rbp-restart.sh $R/root/wand/
+# audio levels: master feed +6 dB to match the cue (rbp HEADPHONE LEVEL 760, set by knobshim), no extra
+# headphone gain. Re-read every 2 s by audioshim; 0..18 dB.
+echo 6 > $R/root/wand/audioshim.mgain
+echo 0 > $R/root/wand/audioshim.hpgain
 # exFAT sticks: Pioneer mounts them with exfat-fuse; its fuse.ko is built for Pioneer's kernel, so install ours
 # (built against our kernel tree: rx3-kernel/out/modules/fuse.ko, vermagic 3.0.101-2790-gc248ed7-gc4dcc22-dirty).
 # Pioneer's init.d/fuse modprobes it at boot.

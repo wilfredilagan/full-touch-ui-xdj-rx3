@@ -191,6 +191,15 @@ static int nmap_n;
 /* FLX4 MASTER CUE state (a toggle, off at FLX4 power-up and at rbp start). rbp's own MasterCue key does not put
  * the master into its cue feed (the RX3 hardware does that), so audioshim adds it while this is on. */
 extern int audioshim_hp_split(void) __attribute__((weak));
+extern void uishim_back(void) __attribute__((weak));   /* on-screen BACK logic (uishim-rx3) */
+extern void uishim_nudge(void) __attribute__((weak));  /* overlay refresh that keeps rbp's header (uishim-rx3) */
+static void ui_nudge(void)
+{
+     /* off by default: any forced refresh from the CFX path made rbp's deck-screen header flash, and rbp
+      * presents frames by itself when the CFX value changes, so uishim's bar follows anyway. /tmp/knobshim.nudge on. */
+     if (access("/tmp/knobshim.nudge", F_OK) != 0) return;
+     if (uishim_nudge) uishim_nudge(); else ((void (*)(void))0x0018e214)();
+}
 static volatile int master_cue, mc_led_due = 1;   /* re-light the FLX4 MASTER CUE LED (keeps its master path live) */
 int knobshim_master_cue(void) { return master_cue; }
 
@@ -424,8 +433,15 @@ static int shifted_pad_key(int ch, int note, int *key, int *sch)
      return 0;
 }
 
+static volatile unsigned char pad_held[2][8];      /* pads physically held (press feedback for the pad lights) */
+static volatile unsigned char loopin_armed[2];      /* LOOP IN pressed, no LOOP OUT yet: rbp shows nothing for this */
 static void handle_note(int ch, int note, int on)
 {
+     if ((ch == 0 || ch == 1) && on) {
+          if (note == 0x10) loopin_armed[ch] = 1;                          /* LOOP IN */
+          else if (note == 0x11 || note == 0x4D || note == 0x50) loopin_armed[ch] = 0;   /* LOOP OUT, 4BEAT/EXIT, RELOOP */
+     }
+     if ((ch >= 7 && ch <= 10) && note < 0x80) pad_held[ch >= 9][note & 7] = on ? 1 : 0;   /* 7/9 pads, 8/10 SHIFT pads */
      /* FLX4 SHIFT + BEAT SYNC = INST. DOUBLES: on the RX3 that is a long press of BEAT SYNC/INST.DOUBLES (manual
       * p. 74), so send SYNC press + long press, then the release (tempo range is on the touch screen now) */
      if ((ch == 0 || ch == 1) && (note == 0x5C || note == 0x60)) {   /* 0x5C = SHIFT + SYNC (seen live), 0x60 = SYNC held */
@@ -452,6 +468,14 @@ static void handle_note(int ch, int note, int on)
           }
           return;
      }
+     if (ch == 6 && note == 0x01) {                     /* SMART FADER = BACK (the on-screen BACK's logic, in uishim) */
+          if (on) {
+               void (*back)(void) = uishim_back;
+               if (back) back(); else { send_key(K_BACK, OP_PRESS, CH_GLOBAL, 0); send_key(K_BACK, OP_RELEASE, CH_GLOBAL, 0); }
+               if (verbose) klog("flx4: SMART FADER -> BACK%s\n", back ? "" : " (plain)");
+          }
+          return;
+     }
      if (ch == 6 && note == 0x68) {                     /* SHIFT + LOAD 1 = MENU (hold 2 s = UTILITY) */
           if (on && !menu_held) {
                int gen = ++menu_gen;
@@ -472,7 +496,7 @@ static void handle_note(int ch, int note, int on)
                send_key(K_CFX_FIRST + cfx, OP_PRESS, d, 0);
                send_key(K_CFX_FIRST + cfx, OP_RELEASE, d, 0);
           }
-          ((void (*)(void))0x0018e214)();                  /* ui_com_draw_RefreshWinscape: uishim shows the name */
+          ui_nudge();                                       /* uishim shows the name (keeps rbp's header) */
           if (verbose) klog("flx4: SMART CFX -> 0x%04x\n", K_CFX_FIRST + cfx);
           return;
      }
@@ -660,7 +684,7 @@ static void handle_cc(int ch, int cc, int val)
                unsigned long long t = now_ms();
                if (t - last_refresh >= 50) {               /* redraw for uishim's CFX bar, <= 20/s */
                     last_refresh = t;
-                    ((void (*)(void))0x0018e214)();         /* ui_com_draw_RefreshWinscape */
+                    ui_nudge();                             /* uishim's CFX bar (header-safe refresh) */
                }
           }
           if (verbose) klog("flx4: ch%d cc%02x=%d -> 0x%04x v=%d sch%d\n", ch, cc, val, amap[i].key, v, amap[i].sch);
@@ -721,11 +745,18 @@ static void *midi_thread(void *arg)
           klog("flx4: master level -> %d\n", v);
      }
      knobshim_cfx_param_set(0.5f);                  /* CFX PARAMETER: centre, so rbp and the on-screen bar agree */
-     /* HEADPHONE LEVEL is left at rbp's default: the FLX4 knob sets the headphone volume in
-      * hardware, and pinning rbp's level to max made the cue feed much louder than the master
-      * feed in the FLX4's headphone mix. HP_LEVEL=<0..1023> overrides. */
-     if (getenv("HP_LEVEL")) {
-          int v = atoi(getenv("HP_LEVEL"));
+     /* HEADPHONE LEVEL: rbp's default left the cue ~10 dB under full scale (quiet even with the FLX4 knob up).
+      * 760 puts it ~1.5 dB under full scale (900+ clips); audioshim's master gain (audioshim.mgain) brings the master
+      * feed up to match so HEADPHONES MIX has no dip at the centre. /root/wand/hp_level or HP_LEVEL=<0..1023>
+      * override. */
+     {
+          int v = 760;
+          char hb[8] = { 0 };
+          int fd = real_open("/root/wand/hp_level", O_RDONLY);
+          if (fd >= 0) { if (real_read(fd, hb, sizeof hb - 1) > 0) v = atoi(hb); syscall(SYS_close, fd); }
+          if (getenv("HP_LEVEL")) v = atoi(getenv("HP_LEVEL"));
+          if (v < 0) v = 0;
+          if (v > 1023) v = 1023;
           send_key_fl(K_HPLEVEL, OP_ROTATE, CH_GLOBAL, v, (float)v / 1023.0f, 0);
           klog("flx4: headphone level -> %d\n", v);
      }
@@ -804,6 +835,48 @@ static void *midi_thread(void *arg)
      return NULL;
 }
 
+/* ---------------- rbp's panel light states (uif::LedStat) ----------------
+ * LedManager = *(*(uintptr_t *)(0x026866b0 + 0x110) + 0x68) (IUiObjManager::getLedManager); its LedStat (refStatesNoUpdate) at +0x30:
+ * +4 u16 record count, +8 record array (44 bytes each), +14 u16 channels per ID, +16 u16 index table
+ * [id * stride + ch - 1] (ch 0 = slot 0) -> record number + 1 (0 = none). Record: +0 ID, +16 state, +40..42 RGB.
+ * IDs (PcControlLedData::LedDefID2Text): 1 Play, 2 Cue, 14 HotCue, 15 AutoBeatLoop, 16 SlipLoop, 17 BeatJump,
+ * 18..25 Pad1..8, 50 HeadphoneCue, 51 MasterCue. */
+static uint32_t *led_rec(int id, int ch)
+{
+     uintptr_t a = *(uintptr_t *)(0x026866b0 + 0x110);  /* 0x026866b0 is the manager object itself (static) */
+     if (!a) return NULL;
+     uintptr_t lm = *(uintptr_t *)(a + 0x68);
+     if (!lm) return NULL;
+     unsigned char *ls = (unsigned char *)(lm + 0x30);
+     uint16_t stride = *(uint16_t *)(ls + 14), n = *(uint16_t *)(ls + 4);
+     uint16_t *tab = *(uint16_t **)(ls + 16);
+     unsigned char *recs = *(unsigned char **)(ls + 8);
+     if (!tab || !recs || !stride) return NULL;
+     uint16_t v = tab[id * stride + (ch ? ch - 1 : 0)];
+     if (!v || v > n) return NULL;
+     return (uint32_t *)(recs + (v - 1) * 44);
+}
+
+/* lit right now: st 1 = steady, st 2 = blinking every +28 ms (PLAY paused 500, CUE 250); +20 = 0 bright, 1 dim */
+static int led_lit_d(int id, int ch, int depth);
+static int led_lit(int id, int ch) { return led_lit_d(id, ch, 0); }
+/* rbp state of a light: 0 none, 1 steady, 2 blinking, 3 blinking in step with light +8 on channel +12 (LOOP OUT) */
+static int led_st(int id, int ch) { uint32_t *r = led_rec(id, ch); return r ? (int)r[4] : 0; }
+static int led_lit_d(int id, int ch, int depth)
+{
+     volatile uint32_t *r = led_rec(id, ch);
+     if (!r) return 0;
+     /* rbp rewrites these records from its own threads (a PLAY press turns 500 ms blinking into steady 0), so take
+      * one snapshot of each field: re-reading the interval after the check divided by 0 (SIGFPE killed rbp,
+      * deck 2 PLAY) */
+     uint32_t st = r[4], br = r[5], iv = r[7], sid = r[2], sch = r[3];
+     if (st == 3 && depth < 2) return led_lit_d((int)sid, (int)sch, depth + 1);
+     if (br != 0) return 0;
+     if (st == 1) return 1;
+     if (st == 2 && iv) return (now_ms() / iv) % 2 == 0;
+     return 0;
+}
+
 /* ---------------- remote key injection (debug) ----------------
  * Write "KEY OP CH [PARAM]" lines (hex or dec) to /tmp/flx4-inject inside
  * the chroot; the file is consumed and deleted.  OP: 0 press, 2 release,
@@ -824,7 +897,7 @@ static void *inject_thread(void *arg)
                uint32_t id = *DECK_TRACK_ID(c);
                if (id != track[c]) {
                     track[c] = id;
-                    if (id) { route_due[c] = now_ms() + 1500; klog("flx4: deck%d track 0x%08x loaded\n", c, id); }
+                    if (id) { route_due[c] = now_ms() + 1500; if (c >= 1 && c <= 2) loopin_armed[c - 1] = 0; klog("flx4: deck%d track 0x%08x loaded\n", c, id); }
                }
                if (route_due[c] && now_ms() >= route_due[c]) {
                     route_due[c] = 0;
@@ -859,6 +932,20 @@ static void *inject_thread(void *arg)
                     int n = 0; char *q = line + 5;
                     while (n < (int)sizeof raw_out) { long b = strtol(q, &e, 16); if (e == q) break; raw_out[n++] = (unsigned char)b; q = e; }
                     raw_n = n;
+                    line = nl ? nl + 1 : NULL;
+                    continue;
+               }
+               if (!strncmp(line, "leds", 4)) {         /* debug: "leds [from to]" = rbp light records, deck 1/2 */
+                    int i0 = 1, i1 = 54;
+                    if (line[4] == ' ') { i0 = strtol(line + 5, &e, 0); i1 = strtol(e, &e, 0); if (i1 < i0) i1 = i0; }
+                    for (int id = i0; id <= i1; id++)
+                         for (int c = 0; c <= 2; c++) {
+                              uint32_t *r = led_rec(id, c);
+                              if (!r || (c && led_rec(id, c) == led_rec(id, 0) && c > 1)) continue;
+                              unsigned char *rb = (unsigned char *)r;
+                              klog("flx4: led %d ch%d @%p id=%u w2=%u w3=%u st=%u w5=%u b24=%u w7=%u w8=%u w9=%u rgb=%02x%02x%02x\n",
+                                   id, c, (void *)r, r[0], r[2], r[3], r[4], r[5], rb[24], r[7], r[8], r[9], rb[40], rb[41], rb[42]);
+                         }
                     line = nl ? nl + 1 : NULL;
                     continue;
                }
@@ -1024,6 +1111,93 @@ static void *output_thread(void *arg)
                     unsigned char m[3] = { (unsigned char)(0x90 + c), 0x54, (unsigned char)(on ? 0x7F : 0x00) };
                     if (real_write(fd, m, 3) < 0 && errno != EAGAIN) err = 1;
                     cue_last[c] = on;
+               }
+          }
+          if (get_key_manager() && !getenv("FLX_NO_PAD_LEDS")) {
+               /* pad lights: rbp's own RX3 panel lights -> FLX4. A pad is lit when rbp shows it bright
+                * (HOT CUE mode: a hot cue is stored there); holding a pad inverts it, so every press shows. The FLX4 pads light per pad-mode bank
+                * (97/99 + bank*0x10 + pad), so every bank gets the same state and the FLX4 shows its current one.
+                * Mode buttons (90/91 1B/1E/20/22) follow rbp's bright mode light: HotCue 14, PAD FX1 = SlipLoop 16,
+                * BEAT JUMP 17, SAMPLER = AutoBeatLoop 15. Send changes, refresh every 1 s. FLX_NO_PAD_LEDS=1 off. */
+               static signed char pad_last[2][8], mode_last[2][4];
+               static int init;
+               if (!init) { memset(pad_last, -1, sizeof pad_last); memset(mode_last, -1, sizeof mode_last); init = 1; }
+               static const int mode_id[4] = { 14, 16, 17, 15 }, mode_note[4] = { 0x1B, 0x1E, 0x20, 0x22 };
+               int refresh = tick % 40 == 0;
+               {                                              /* mixer: BEAT FX ON (48) -> 94/95 47, SMART CFX = any
+                                                               * Sound Color FX light (41..46, deck 1 or 2) -> 96 00 */
+                    static signed char fx_last = -1, cfx_last = -1;
+                    /* RX3: steady = available, blinking = on. FX ON: lit while on (the FLX4 flashes it itself);
+                     * SMART CFX: flashes with the active Sound Color FX button while a CFX knob is off centre. */
+                    int fx = led_st(48, 1) == 2;
+                    int cf = 0;
+                    for (int id = 41; id <= 46 && !cf; id++)
+                         for (int c = 1; c <= 2 && !cf; c++) if (led_st(id, c) == 2) cf = led_lit(id, c) ? 1 : 2;
+                    int act = 0;                                /* audible only with a CFX knob off its centre (516) */
+                    for (int k = 0; k < 2; k++) { int v = cfx_knob[k]; if (v >= 0 && (v > 516 + 24 || v < 516 - 24)) act = 1; }
+                    cf = act && cf == 1;
+                    if (fx != fx_last || refresh) {
+                         unsigned char m[6] = { 0x94, 0x47, (unsigned char)(fx ? 0x7F : 0), 0x95, 0x47, (unsigned char)(fx ? 0x7F : 0) };
+                         if (fx != fx_last && verbose) klog("flx4: BEAT FX ON %s (LED)\n", fx ? "on" : "off");
+                         fx_last = fx;
+                         if (real_write(fd, m, 6) < 0 && errno != EAGAIN) err = 1;
+                    }
+                    if (!err && (cf != cfx_last || refresh)) {
+                         unsigned char m[3] = { 0x96, 0x00, (unsigned char)(cf ? 0x7F : 0) };
+                         cfx_last = cf;
+                         if (real_write(fd, m, 3) < 0 && errno != EAGAIN) err = 1;
+                    }
+               }
+               for (int d = 0; d < 2 && !err; d++) {
+                    for (int p = 0; p < 8 && !err; p++) {
+                         int on = pad_held[d][p] ^ led_lit(18 + p, d + 1);   /* held inverts (single-colour pads) */
+                         int val = on ? 0x7F : 0x00;
+                         if (d == 0 && access("/tmp/knobshim.padtest", F_OK) == 0) {   /* debug: pad p = value p*16+15 */
+                              val = p * 16 + 15; on = 100 + p;
+                         }
+                         if (on == pad_last[d][p] && !refresh) continue;
+                         pad_last[d][p] = on;
+                         unsigned char m[3 * 4];
+                         for (int bank = 0; bank < 4; bank++) {
+                              m[bank * 3] = (unsigned char)(d ? 0x99 : 0x97);
+                              m[bank * 3 + 1] = (unsigned char)(bank * 0x10 + p);
+                              m[bank * 3 + 2] = (unsigned char)val;
+                         }
+                         if (real_write(fd, m, sizeof m) < 0 && errno != EAGAIN) err = 1;
+                    }
+                    {                                              /* deck buttons: SYNC 4 -> 58, LOOP IN 7 -> 10,
+                                                                    * LOOP OUT 8 -> 11, RELOOP 9 -> 4BEAT/EXIT 4D */
+                         static const int did[4] = { 4, 7, 8, 9 }, dnote[4] = { 0x58, 0x10, 0x11, 0x4D };
+                         static signed char dl[2][4] = { { -1, -1, -1, -1 }, { -1, -1, -1, -1 } };
+                         for (int k = 0; k < 4 && !err; k++) {
+                              /* loop buttons: the RX3 keeps them steady whenever a track is loaded (= available);
+                               * the FLX4 shows them only while they flash (loop playing). SYNC as is. */
+                              int on = led_lit(did[k], d + 1);
+                              if (k > 0 && led_st(did[k], d + 1) == 1) on = 0;
+                              if (k == 1 && led_st(8, d + 1) >= 2) loopin_armed[d] = 0;   /* loop running (LOOP OUT flashes too) */
+                              if (k == 1 && loopin_armed[d]) on = 1;                      /* in-point set, waiting for OUT */
+                              if (on == dl[d][k] && !refresh) continue;
+                              dl[d][k] = on;
+                              unsigned char m[3] = { (unsigned char)(0x90 + d), (unsigned char)dnote[k], (unsigned char)(on ? 0x7F : 0x00) };
+                              if (real_write(fd, m, 3) < 0 && errno != EAGAIN) err = 1;
+                         }
+                    }
+                    for (int k = 0; k < 2 && !err; k++) {         /* PLAY (ID 1 -> 0B) / CUE (ID 2 -> 0C), blinking too */
+                         static signed char pc_last[2][2] = { { -1, -1 }, { -1, -1 } };
+                         int on = led_lit(1 + k, d + 1);
+                         if (on == pc_last[d][k] && !refresh) continue;
+                         pc_last[d][k] = on;
+                         unsigned char m[3] = { (unsigned char)(0x90 + d), (unsigned char)(0x0B + k), (unsigned char)(on ? 0x7F : 0x00) };
+                         if (real_write(fd, m, 3) < 0 && errno != EAGAIN) err = 1;
+                    }
+                    for (int k = 0; k < 4 && !err; k++) {
+                         int on = led_lit(mode_id[k], d + 1);
+                         if (on == mode_last[d][k] && !refresh) continue;
+                         if (on != mode_last[d][k] && verbose) klog("flx4: deck%d pad mode 0x%02x %s (LED)\n", d + 1, mode_note[k], on ? "on" : "off");
+                         mode_last[d][k] = on;
+                         unsigned char m[3] = { (unsigned char)(0x90 + d), (unsigned char)mode_note[k], (unsigned char)(on ? 0x7F : 0x00) };
+                         if (real_write(fd, m, 3) < 0 && errno != EAGAIN) err = 1;
+                    }
                }
           }
           if (raw_n > 0) { int n = raw_n; if (real_write(fd, raw_out, n) < 0 && errno != EAGAIN) err = 1; raw_n = 0;

@@ -151,6 +151,15 @@ static int check_active(void)
 /* ---------------- virtual RX3 devices ---------------- */
 enum { ROLE_NONE = 0, ROLE_MASTER = 1, ROLE_HP = 2 };
 static volatile int hp_invert;
+/* headphone feed gain (USB 3/4): rbp's output peaks ~10 dB under full scale, rekordbox drives the FLX4 near 0 dBFS,
+ * so the headphones were quiet even with the FLX4 knob up. dB from /root/wand/audioshim.hpgain (re-read every 2 s;
+ * else env AUDIO_HP_GAIN_DB; else 0), 0..18, with a stereo-linked peak limiter (instant attack, ~90 ms release). */
+static const int32_t gain_q12[19] = { 4096, 4596, 5157, 5786, 6492, 7284, 8173, 9170, 10289, 11545, 12953, 14533,
+                                      16306, 18296, 20528, 23033, 25844, 28997, 32535 };
+static int hp_gain_db = -1, hp_gain_q = 4096, hp_lim = 4096, hp_lim_min = 4096;
+/* master feed gain (USB 1/2), same scheme: /root/wand/audioshim.mgain or env AUDIO_MASTER_GAIN_DB, 0..18 dB. Brings
+ * the master up to the cue's level so HEADPHONES MIX has no dip at the centre (the FLX4 blends its master copy there). */
+static int m_gain_db = -1, m_gain_q = 4096, m_lim = 4096, m_lim_min = 4096;
 static const char *role_name[] = { "none", "master", "hp" };
 #define VMAGIC 0x52583356u   /* "RX3V" */
 #define RING   8192          /* frames per stream (stereo int32), power of two */
@@ -316,6 +325,18 @@ static void *mixer(void *arg)
             }
             v->rd += take;
         }
+        if (m_gain_q != 4096)                      /* master feed gain + limiter (ch 1/2), before it feeds the cue */
+            for (unsigned f = 0; f < n; f++) {
+                int64_t l = (int64_t)mix[f * 4] * m_gain_q >> 12, r = (int64_t)mix[f * 4 + 1] * m_gain_q >> 12;
+                int64_t pk = l < 0 ? -l : l, pr = r < 0 ? -r : r;
+                if (pr > pk) pk = pr;
+                const int64_t thr = 0x780000;
+                if ((pk * m_lim >> 12) > thr) m_lim = (int32_t)(thr * 4096 / pk);
+                else m_lim += (4096 - m_lim + 4095) >> 12;
+                if (m_lim < m_lim_min) m_lim_min = m_lim;
+                mix[f * 4] = (int32_t)(l * m_lim >> 12);
+                mix[f * 4 + 1] = (int32_t)(r * m_lim >> 12);
+            }
         {                                          /* MONO SPLIT: master (mono) into the cue feed's right ear */
             static int was = -1, off = -1;
             static int64_t chk;
@@ -331,7 +352,7 @@ static void *mixer(void *arg)
                 }
             static int mc_was = -1, mcflip = 0, mcflip_was = -1;
             static int64_t mchk;
-            if (now_us() - mchk > 500000) { mchk = now_us(); mcflip = access("/tmp/audioshim.mcinv", F_OK) == 0; }
+            if (now_us() - mchk > 500000) { mchk = now_us(); mcflip = !(getenv("AUDIO_MC_FLIP") && !atoi(getenv("AUDIO_MC_FLIP"))) ^ (access("/tmp/audioshim.mcinv", F_OK) == 0); }
             if (mcflip != mcflip_was) { mcflip_was = mcflip; alog("audioshim: master-cue polarity %s\n", mcflip ? "flipped" : "default"); }
             int mneg = hp_invert ^ mcflip;             /* polarity of the master added for MASTER CUE */
             int mc = knobshim_master_cue ? knobshim_master_cue() : 0;
@@ -352,6 +373,24 @@ static void *mixer(void *arg)
              * AUDIO_HP_INVERT=0 disables, /tmp/audioshim.hpinv flips it at runtime. */
             int inv = !(getenv("AUDIO_HP_INVERT") && !atoi(getenv("AUDIO_HP_INVERT"))) ^ (access("/tmp/audioshim.hpinv", F_OK) == 0);
             if (inv != hp_invert) { hp_invert = inv; alog("audioshim: hp feed %s\n", inv ? "inverted" : "normal"); }
+            {
+                char gb[8] = { 0 };
+                int db = getenv("AUDIO_HP_GAIN_DB") ? atoi(getenv("AUDIO_HP_GAIN_DB")) : 0;
+                int fd = syscall(SYS_openat, AT_FDCWD, "/root/wand/audioshim.hpgain", O_RDONLY, 0);
+                if (fd >= 0) { if (syscall(SYS_read, fd, gb, sizeof gb - 1) > 0) db = atoi(gb); syscall(SYS_close, fd); }
+                if (db < 0) db = 0;
+                if (db > 18) db = 18;
+                if (db != hp_gain_db) { hp_gain_db = db; hp_gain_q = gain_q12[db]; alog("audioshim: headphone gain %d dB\n", db); }
+            }
+            {
+                char gb[8] = { 0 };
+                int db = getenv("AUDIO_MASTER_GAIN_DB") ? atoi(getenv("AUDIO_MASTER_GAIN_DB")) : 0;
+                int fd = syscall(SYS_openat, AT_FDCWD, "/root/wand/audioshim.mgain", O_RDONLY, 0);
+                if (fd >= 0) { if (syscall(SYS_read, fd, gb, sizeof gb - 1) > 0) db = atoi(gb); syscall(SYS_close, fd); }
+                if (db < 0) db = 0;
+                if (db > 18) db = 18;
+                if (db != m_gain_db) { m_gain_db = db; m_gain_q = gain_q12[db]; alog("audioshim: master gain %d dB\n", db); }
+            }
             int64_t el = now_us() - last_log;
             last_log = now_us();
             char b[400]; int p = 0;
@@ -364,6 +403,9 @@ static void *mixer(void *arg)
                 p += snprintf(b + p, sizeof b - p, "]");
                 vdev[i].peak = vdev[i].peak_l = vdev[i].peak_r = 0;
             }
+            if (p && hp_gain_db > 0) p += snprintf(b + p, sizeof b - p, " hpgain=%ddB lim=%d%%", hp_gain_db, hp_lim_min * 100 / 4096);
+            if (p && m_gain_db > 0) p += snprintf(b + p, sizeof b - p, " mgain=%ddB mlim=%d%%", m_gain_db, m_lim_min * 100 / 4096);
+            hp_lim_min = 4096; m_lim_min = 4096;
             if (p) alog("audioshim: levels%s flx=%s\n", b, flx ? "on" : "off");
         }
         pthread_mutex_unlock(&mx);
@@ -382,6 +424,18 @@ static void *mixer(void *arg)
                 mix[f * 4] += v; mix[f * 4 + 1] += v;
             }
         }
+        if (hp_gain_q != 4096)                     /* headphone feed gain + limiter (ch 3/4) */
+            for (unsigned f = 0; f < n; f++) {
+                int64_t l = (int64_t)mix[f * 4 + 2] * hp_gain_q >> 12, r = (int64_t)mix[f * 4 + 3] * hp_gain_q >> 12;
+                int64_t pk = l < 0 ? -l : l, pr = r < 0 ? -r : r;
+                if (pr > pk) pk = pr;
+                const int64_t thr = 0x780000;          /* ~ -0.6 dBFS */
+                if ((pk * hp_lim >> 12) > thr) hp_lim = (int32_t)(thr * 4096 / pk);
+                else hp_lim += (4096 - hp_lim + 4095) >> 12;
+                if (hp_lim < hp_lim_min) hp_lim_min = hp_lim;
+                mix[f * 4 + 2] = (int32_t)(l * hp_lim >> 12);
+                mix[f * 4 + 3] = (int32_t)(r * hp_lim >> 12);
+            }
         if (flx) {
             for (unsigned i = 0; i < n * 4; i++) {
                 int32_t s = mix[i];

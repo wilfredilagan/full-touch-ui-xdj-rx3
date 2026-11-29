@@ -1257,6 +1257,36 @@ static void *back_playlist_worker(void *arg)
     }
     return NULL;
 }
+/* BACK (on-screen chevron, and the FLX4's SMART FADER via knobshim). Beyond the RX3: where BACK has no level to go
+ * up to, go to the deck view by pressing the screen's own button again (each of these toggles back to the deck;
+ * UTILITY closes with a MENU tap). Exported for knobshim. */
+/* make rbp present a frame so our overlays (CFX bar / name) update. On the deck screen a full RefreshWinscape does not
+ * repaint rbp's header (countdown / times / INFO vanish until the next screen change -- seen with the CFX knobs), so
+ * redraw only deck 1's title row there. Exported for knobshim (which now only uses it with /tmp/knobshim.nudge). */
+void uishim_nudge(void)
+{
+    if (deck_screen(BROWSE_MODE)) ts_refresh(0);           /* deck screen, INFO, countdown panel */
+    else ui_com_draw_RefreshWinscape();
+}
+static void set_stack(int open);
+void uishim_back(void)
+{
+    void (*send)(int, int, int, long) = (void (*)(int, int, int, long))dlsym(RTLD_DEFAULT, "knobshim_send_key");
+    if (stack_open) set_stack(0);
+    int m = BROWSE_MODE, key = BK_KEY;
+    switch (m) {
+    case 4:  key = 0x0203; break;                       /* TAG LIST */
+    case 5:  key = 0x020b; break;                       /* INFO */
+    case 7:  key = 0x0206; break;                       /* UTILITY -> MENU tap */
+    case 10: key = 0x0210; break;                       /* SHORTCUT */
+    case 12: key = 0x0201; break;                       /* SOURCE */
+    case MODE_BROWSE:   if (side_focus) key = 0x0202; break;
+    case MODE_PLAYLIST: key = 0; break;                 /* back_playlist_worker decides */
+    }
+    if (!key) { pthread_t t; if (pthread_create(&t, NULL, back_playlist_worker, NULL) == 0) pthread_detach(t); }
+    else if (send) { send(key, 0, 1, 0); usleep(80000); send(key, 2, 1, 0); }
+    ulog("uishim: key 0x%04x (BACK, mode %d)\n", key, m);
+}
 static volatile int hold_ctrl = -1, hold_fired;    /* control being held (BTN_MENU / PW_CTRL / FLT_CTRL), hold time reached */
 static volatile int hold_ms = HOLD_MS;
 static volatile unsigned long long hold_t0;
@@ -1987,24 +2017,7 @@ int uishim_touch(int x, int y, int down)
             pthread_t t;
             if (pthread_create(&t, NULL, tag_worker, NULL) == 0) pthread_detach(t);
         }
-        else if (b == BK_CTRL) {
-            if (stack_open) set_stack(0);
-            /* beyond the RX3: where BACK has no level to go up to, go to the deck view by pressing the screen's own
-             * button again (each of these toggles back to the deck; UTILITY closes with a MENU tap) */
-            int m = BROWSE_MODE, key = BK_KEY;
-            switch (m) {
-            case 4:  key = 0x0203; break;                       /* TAG LIST */
-            case 5:  key = 0x020b; break;                       /* INFO */
-            case 7:  key = 0x0206; break;                       /* UTILITY -> MENU tap */
-            case 10: key = 0x0210; break;                       /* SHORTCUT */
-            case 12: key = 0x0201; break;                       /* SOURCE */
-            case MODE_BROWSE:   if (side_focus) key = 0x0202; break;
-            case MODE_PLAYLIST: key = 0; break;                 /* back_playlist_worker decides */
-            }
-            if (!key) { pthread_t t; if (pthread_create(&t, NULL, back_playlist_worker, NULL) == 0) pthread_detach(t); }
-            else if (send) { send(key, 0, 1, 0); usleep(80000); send(key, 2, 1, 0); }
-            ulog("uishim: key 0x%04x (BACK, mode %d)\n", key, m);
-        }
+        else if (b == BK_CTRL) uishim_back();
         else if (b >= DK_CTRL && b < DK_CTRL + 2 * DK_N) {   /* deck control: key on that deck's channel */
             int d = (b - DK_CTRL) / DK_N, k = (b - DK_CTRL) % DK_N;
             if (send) {
