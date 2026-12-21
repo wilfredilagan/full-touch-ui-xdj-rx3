@@ -3,7 +3,8 @@
  * rbp v1.20 runs unmodified on disk (md5 4f2efcfc0c9e3f539289f863acfddcc6; the PrimeBox-patched build works too).
  *
  * The real XDJ-RX3 reads its touch panel through Pioneer's TSC2007 driver
- * (/dev/tsc2007_2-0048). The Wandboard's ELECROW/QDTECH MPI7002 panel reports
+ * (/dev/tsc2007_2-0048). The Wandboard's ELECROW/QDTECH MPI7002 panel and the
+ * Raspberry Pi's Waveshare 7inch HDMI LCD (C) (GT911 / standard HID) report
  * touch over USB HID instead (/dev/input/eventN). This shim emulates rbp's
  * tsc2007 device from that evdev touchscreen, and stands in for the rest of the RX3 board:
  *   - front-panel SPI links (socketpair stand-ins; panel ready flag) and the "1st key" mask (no panel CPUs)
@@ -20,7 +21,12 @@
  *                                   rawY = 72 + sy * 3856 / 800.
  *
  * Env: TSC_EVDEV=/dev/input/eventN (force device), TSC_LOG=1,
- *      TSC_RAW_XMIN/XMAX/YMIN/YMAX (panel raw range, default 0/1024/0/600).
+ *      TSC_RAW_XMIN/XMAX/YMIN/YMAX (panel raw range; default: probed from evdev,
+ *      or 0/1024/0/600 on the Wandboard and 0/1023/0/599 in TSC_RPI mode),
+ *      TSC_TOUCH_NAME=<substring> (prefer an evdev device by name),
+ *      TSC_SWAP_XY=1, TSC_INVERT_X=1, TSC_INVERT_Y=1 (axis mapping),
+ *      TSC_OFF_X/Y (target correction in rbp 1280x800 pixels; Wandboard -17/-10,
+ *      TSC_RPI mode 0/0), TSC_RPI=1 (Raspberry Pi 3B+ defaults).
  *
  * Build: see build-shims.sh (links against the RX3 rootfs glibc 2.13).
  */
@@ -32,11 +38,13 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <poll.h>
 #include <dlfcn.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <stdint.h>
 
 #define TSC_DEVICE "/dev/tsc2007_2-0048"
 #define TSC_MAX_X 3
@@ -63,6 +71,10 @@ struct absinfo32 { int32_t value, minimum, maximum, fuzz, flat, resolution; };
 
 static int active;               /* 1 only inside rbp */
 static int logon;
+static int rpi_mode;             /* TSC_RPI=1: Raspberry Pi 3B+ defaults */
+static int swap_xy, invert_x, invert_y;
+static int raw_probed;           /* evdev ABS ranges from the selected device */
+static int probed_min_x, probed_max_x, probed_min_y, probed_max_y;
 static int evfd = -1;
 static int out_pipe[2] = { -1, -1 };
 static int fake_fd[64];
@@ -76,7 +88,6 @@ static long sys_read(int fd, void *b, size_t n) { return syscall(SYS_read, fd, b
 static int sys_close(int fd) { return syscall(SYS_close, fd); }
 static int sys_ioctl(int fd, unsigned long r, void *a) { return syscall(SYS_ioctl, fd, r, a); }
 
-#include <stdint.h>
 #include "rbp_process.h"
 
 static int env_int(const char *n, int d) { const char *s = getenv(n); return (s && *s) ? atoi(s) : d; }
@@ -152,7 +163,11 @@ __attribute__((constructor)) static void init(void)
 {
     active = rbp_process_check();
     logon = getenv("TSC_LOG") != NULL;
-    if (active && logon) fprintf(stderr, "[touchshim] active in rbp\n");
+    rpi_mode = env_int("TSC_RPI", 0);
+    swap_xy = env_int("TSC_SWAP_XY", 0);
+    invert_x = env_int("TSC_INVERT_X", 0);
+    invert_y = env_int("TSC_INVERT_Y", 0);
+    if (active && logon) fprintf(stderr, "[touchshim] active in rbp%s\n", rpi_mode ? " (RPi mode)" : "");
     if (active) list_drag_fix();
     if (active && !getenv("TSC_NO_PANEL") && !getenv("TSC_NO_PANEL_READY")) {
         pthread_t t;
@@ -160,31 +175,97 @@ __attribute__((constructor)) static void init(void)
     }
 }
 
-static int probe(const char *path)
+struct touch_dev { int minx, maxx, miny, maxy, mt; };
+
+static int probe(const char *path, struct touch_dev *td)
 {
-    struct absinfo32 a;
+    struct absinfo32 ax, ay;
     int fd = sys_open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0) return 0;
     int ok = 0;
-    if (sys_ioctl(fd, EVIOCGABS(ABS_X), &a) == 0 && sys_ioctl(fd, EVIOCGABS(ABS_Y), &a) == 0) { use_mt = 0; ok = 1; }
-    else if (sys_ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &a) == 0 && sys_ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &a) == 0) { use_mt = 1; ok = 1; }
+    memset(&ax, 0, sizeof ax); memset(&ay, 0, sizeof ay);
+    if (sys_ioctl(fd, EVIOCGABS(ABS_X), &ax) == 0 && sys_ioctl(fd, EVIOCGABS(ABS_Y), &ay) == 0) {
+        td->minx = ax.minimum; td->maxx = ax.maximum; td->miny = ay.minimum; td->maxy = ay.maximum; td->mt = 0; ok = 1;
+    } else if (sys_ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &ax) == 0 && sys_ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &ay) == 0) {
+        td->minx = ax.minimum; td->maxx = ax.maximum; td->miny = ay.minimum; td->maxy = ay.maximum; td->mt = 1; ok = 1;
+    }
     sys_close(fd);
     return ok;
 }
 
+static void touch_name(int idx, char *out, size_t n)
+{
+    char p[64];
+    out[0] = 0;
+    snprintf(p, sizeof p, "/sys/class/input/event%d/device/name", idx);
+    int fd = sys_open(p, O_RDONLY);
+    if (fd < 0) return;
+    long r = sys_read(fd, out, n - 1);
+    sys_close(fd);
+    if (r <= 0) { out[0] = 0; return; }
+    out[r] = 0;
+    char *nl = strchr(out, '\n');
+    if (nl) *nl = 0;
+}
+
+static void lower_str(const char *in, char *out, size_t n)
+{
+    size_t i = 0;
+    for (; in[i] && i + 1 < n; i++) out[i] = (char)tolower((unsigned char)in[i]);
+    out[i] = 0;
+}
+
+static int name_score(const char *name)
+{
+    char lc[96], want[96];
+    lower_str(name, lc, sizeof lc);
+    int s = 0;
+    if (strstr(lc, "touch")) s += 4;
+    if (strstr(lc, "waveshare")) s += 4;
+    if (strstr(lc, "gt911") || strstr(lc, "gt811") || strstr(lc, "goodix")) s += 4;
+    if (strstr(lc, "usb")) s += 2;
+    if (strstr(lc, "keyboard") || strstr(lc, "mouse")) s -= 8;
+    const char *w = getenv("TSC_TOUCH_NAME");
+    if (w && *w) { lower_str(w, want, sizeof want); if (strstr(lc, want)) s += 100; }
+    return s;
+}
+
+static void commit_range(const struct touch_dev *td)
+{
+    raw_probed = (td->maxx > td->minx && td->maxy > td->miny);
+    probed_min_x = td->minx; probed_max_x = td->maxx;
+    probed_min_y = td->miny; probed_max_y = td->maxy;
+}
+
 static int open_touch(void)
 {
-    static char p[32];
+    static char p[32], bestp[32], bestname[96];
+    struct touch_dev td, best;
     const char *forced = getenv("TSC_EVDEV");
-    if (forced && *forced) return probe(forced) ? sys_open(forced, O_RDONLY) : -1;
+    if (forced && *forced) {
+        if (!probe(forced, &td)) return -1;
+        use_mt = td.mt; commit_range(&td);
+        if (logon) fprintf(stderr, "[touchshim] forced touch device %s (%s)\n", forced, use_mt ? "MT" : "ABS");
+        return sys_open(forced, O_RDONLY);
+    }
+    int found = 0, bestscore = -1000;
     for (int i = 0; i < 16; i++) {
         snprintf(p, sizeof p, "/dev/input/event%d", i);
-        if (probe(p)) {
-            if (logon) fprintf(stderr, "[touchshim] touch device %s (%s)\n", p, use_mt ? "MT" : "ABS");
-            return sys_open(p, O_RDONLY);
+        if (!probe(p, &td)) continue;
+        char nm[96]; touch_name(i, nm, sizeof nm);
+        int sc = name_score(nm);
+        if (!found || sc > bestscore) {
+            found = 1; bestscore = sc; best = td;
+            snprintf(bestp, sizeof bestp, "%s", p);
+            snprintf(bestname, sizeof bestname, "%s", nm);
         }
     }
-    return -1;
+    if (!found) return -1;
+    use_mt = best.mt; commit_range(&best);
+    if (logon) fprintf(stderr, "[touchshim] touch device %s (%s, \"%s\", raw %d..%d x %d..%d)\n",
+                       bestp, use_mt ? "MT" : "ABS", bestname,
+                       probed_min_x, probed_max_x, probed_min_y, probed_max_y);
+    return sys_open(bestp, O_RDONLY);
 }
 
 /* provided by uishim-rx3.so when loaded (weak: NULL otherwise) */
@@ -192,16 +273,27 @@ extern int uishim_touch(int x, int y, int down) __attribute__((weak));
 static int scr_x, scr_y;         /* last touch in rbp screen pixels (1280x800) */
 static void to_raw(int rx, int ry, int *lx, int *ly)
 {
-    /* The MPI7002 digitizer reports in the panel's native 1024x600 pixel grid, and the
-     * panel scales our whole 1280x800 image onto it: map the full range. */
-    int xmin = env_int("TSC_RAW_XMIN", 0), xmax = env_int("TSC_RAW_XMAX", 1024);
-    int ymin = env_int("TSC_RAW_YMIN", 0), ymax = env_int("TSC_RAW_YMAX", 600);
+    /* The panel digitizer reports in its native pixel grid; map the full range onto rbp's
+     * 1280x800 layout (the Wandboard MPI7002 panel scales the image; on the Raspberry Pi
+     * fbshim-rpi scales it, or the Waveshare panel shows the native mode). */
+    int xmin = getenv("TSC_RAW_XMIN") ? atoi(getenv("TSC_RAW_XMIN")) : (raw_probed ? probed_min_x : 0);
+    int xmax = getenv("TSC_RAW_XMAX") ? atoi(getenv("TSC_RAW_XMAX")) : (raw_probed ? probed_max_x : (rpi_mode ? 1023 : 1024));
+    int ymin = getenv("TSC_RAW_YMIN") ? atoi(getenv("TSC_RAW_YMIN")) : (raw_probed ? probed_min_y : 0);
+    int ymax = getenv("TSC_RAW_YMAX") ? atoi(getenv("TSC_RAW_YMAX")) : (raw_probed ? probed_max_y : (rpi_mode ? 599 : 600));
+    if (swap_xy) {
+        int t = rx; rx = ry; ry = t;
+        t = xmin; xmin = ymin; ymin = t;
+        t = xmax; xmax = ymax; ymax = t;
+    }
+    if (invert_x) rx = xmin + xmax - rx;
+    if (invert_y) ry = ymin + ymax - ry;
     long sx = (long)(rx - xmin) * (RBP_W - 1) / (xmax - xmin > 0 ? xmax - xmin : 1);
     long sy = (long)(ry - ymin) * (RBP_H - 1) / (ymax - ymin > 0 ? ymax - ymin : 1);
-    /* measured (9 crosshair targets over the screen, uishim's /tmp/uishim.cal): every tap landed
-     * right of and below the target by a near-constant ~17 / ~10 px (no scale error) -> shift it back */
-    sx += env_int("TSC_OFF_X", -17);
-    sy += env_int("TSC_OFF_Y", -10);
+    /* Wandboard: measured (9 crosshair targets over the screen, uishim's /tmp/uishim.cal): every tap
+     * landed right of and below the target by a near-constant ~17 / ~10 px (no scale error) -> shift
+     * it back. Raspberry Pi (TSC_RPI): zero offset, still tunable through TSC_OFF_X/Y. */
+    sx += env_int("TSC_OFF_X", rpi_mode ? 0 : -17);
+    sy += env_int("TSC_OFF_Y", rpi_mode ? 0 : -10);
     if (sx < 0) sx = 0;
     if (sx >= RBP_W) sx = RBP_W - 1;
     if (sy < 0) sy = 0;
@@ -305,6 +397,7 @@ static int is_fake(int fd) { return fd >= 0 && fd < 64 && fake_fd[fd]; }
  * becomes readable (epoll works, the thread just waits and services timers); every ioctl on it (SPI setup,
  * tx_transfer) reports success. TSC_NO_PANEL=1 turns this off. */
 #define PANEL_FAKE 2
+#define GPIO_FAKE  3
 static int panel_open(const char *path)
 {
     int sv[2];
@@ -315,6 +408,25 @@ static int panel_open(const char *path)
     fake_fd[fd] = PANEL_FAKE;                      /* sv[1] stays open (no EOF / HUP), nobody writes to it */
     if (logon) { char b[96]; int n = snprintf(b, sizeof b, "touchshim: panel link %s -> fd %d\n", path, fd); write(2, b, n); }
     return fd;
+}
+
+/* Route B / Raspberry Pi: /dev/gpiodrv is not present. rbp's GpioManager lseek()s to a pin
+ * number and reads one byte (USB over-current lines 126/204 are active low). Give it a
+ * /dev/zero-backed fake fd (lseek succeeds) whose read always returns 1 ("no fault").
+ * TSC_NO_GPIO_FAKE=1 disables this. */
+static int fake_gpio_open(void)
+{
+    int fd = sys_open("/dev/zero", O_RDONLY);
+    if (fd < 0) return -1;
+    while (fd >= 0 && fd <= 2) { int n = syscall(SYS_dup, fd); sys_close(fd); fd = n; }
+    if (fd < 0 || fd >= 64) { if (fd >= 0) sys_close(fd); errno = EMFILE; return -1; }
+    fake_fd[fd] = GPIO_FAKE;
+    if (logon) { char b[64]; int n = snprintf(b, sizeof b, "touchshim: fake gpiodrv -> fd %d\n", fd); write(2, b, n); }
+    return fd;
+}
+static int is_gpio_fake_dev(const char *path)
+{
+    return active && rpi_mode && path && strcmp(path, "/dev/gpiodrv") == 0 && !getenv("TSC_NO_GPIO_FAKE");
 }
 static int is_panel_dev(const char *path)
 {
@@ -351,6 +463,10 @@ static int track_gpio(const char *path, int fd)
 }
 ssize_t read(int fd, void *buf, size_t n)
 {
+    if (is_fake(fd) && fake_fd[fd] == GPIO_FAKE) {
+        if (n > 0) { ((unsigned char *)buf)[0] = 1; return 1; }   /* active-low OC line: 1 = no fault */
+        return 0;
+    }
     long r = sys_read(fd, buf, n);
     if (r == 1 && fd >= 0 && fd < 256 && gpio_fd[fd]) {
         long pos = syscall(SYS_lseek, fd, 0, SEEK_CUR);
@@ -407,6 +523,7 @@ int open(const char *path, int flags, ...)
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
     if (active && path && strcmp(path, TSC_DEVICE) == 0) return tsc_open();
+    if (is_gpio_fake_dev(path)) return fake_gpio_open();
     if (is_panel_dev(path)) return panel_open(path);
     return track_gpio(path, syscall(SYS_openat, AT_FDCWD, path, flags, mode));
 }
@@ -416,6 +533,7 @@ int open64(const char *path, int flags, ...)
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
     if (active && path && strcmp(path, TSC_DEVICE) == 0) return tsc_open();
+    if (is_gpio_fake_dev(path)) return fake_gpio_open();
     if (is_panel_dev(path)) return panel_open(path);
     return track_gpio(path, syscall(SYS_openat, AT_FDCWD, path, flags | 0400000 /* O_LARGEFILE on ARM */, mode));
 }

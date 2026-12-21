@@ -1,0 +1,22 @@
+# rx3-rpi — Raspberry Pi 3B+ + Waveshare 7inch HDMI LCD (C), 1024x600 IPS, HDMI + USB touch
+# Installed as a marked block at the end of /boot/config.txt (Bullseye) or
+# /boot/firmware/config.txt (Bookworm). Works with both display stacks:
+# legacy firmware fbdev (Bullseye) uses hdmi_cvt/framebuffer_* below; modern
+# KMS vc4-drm fbdev (Bookworm/current 32-bit images) takes the mode from
+# video=HDMI-A-1:1024x600@60 in cmdline.txt. fbshim-rpi scales whatever real
+# /dev/fb0 mode exists to rbp's 1280x800 layout.
+[all]
+gpu_mem=64
+disable_overscan=1
+hdmi_force_hotplug=1
+hdmi_group=2
+hdmi_mode=87
+hdmi_cvt=1024 600 60 6 0 0 0
+hdmi_drive=1
+framebuffer_width=1024
+framebuffer_height=600
+framebuffer_depth=16
+max_framebuffer_width=1024
+max_framebuffer_height=600
+disable_splash=1
+enable_uart=1

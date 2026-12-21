@@ -1,0 +1,14 @@
+# Raspberry Pi 3B+ chroot (Pioneer DirectFB reads /usr/etc/directfbrc).
+# BCM2837B0 has no Vivante GPU: use DirectFB's software renderer on fbdev.
+# fbshim-rpi presents a virtual 1280x800 RGB565 /dev/fb0 and scales it to the
+# real 1024x600 Waveshare panel. The input driver is disabled because touchshim
+# reads the USB-HID touchscreen evdev itself (as on the Wandboard).
+system=fbdev
+fbdev=/dev/fb0
+mode=1280x800
+no-hardware
+no-vt
+no-cursor
+disable-module=gal
+disable-module=linux_input
+no-linux-input-grab

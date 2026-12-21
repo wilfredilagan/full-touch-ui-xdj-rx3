@@ -20,12 +20,13 @@ What changes on another board, screen or controller. Details can be worked out f
 3.0.101 kernel (pinmux, Ethernet PHY, HDMI DDC, USB power, SD); QuadPlus boards also need the fixes in
 `NOTES.md`.
 
-**B. Your board's own kernel + chroot (any ARM board, untested)** — no GPU (rbp's Vivante libraries need
-Pioneer's galcore). In the RX3 root file system as a chroot:
+**B. Your board's own kernel + chroot (any ARM board; implemented for Raspberry Pi 3B+ in `rx3-rpi/`)** — no
+GPU (rbp's Vivante libraries need Pioneer's galcore). In the RX3 root file system as a chroot:
 
 1. Bind-mount `/dev /proc /sys /tmp`.
-2. FIFOs (not regular files) for `/dev/subucom_spi1.0 subucom_spi2.0 subucom_spi_rdy3.0 subucom_spi_rdy4.0 hidg0
-   gpiodrv`; regular files for `/dev/printkdrv0 tsc2007_2-0048`; no `/dev/paudiog0`.
+2. FIFOs (not regular files) for `/dev/subucom_spi1.0 subucom_spi2.0 subucom_spi_rdy3.0 subucom_spi_rdy4.0
+   hidg0`; regular files for the ioctl-only `/dev/printkdrv0 tsc2007_2-0048 gpiodrv` (on the Pi,
+   `touchshim-rx3` additionally fakes `/dev/gpiodrv` so pin reads return "no fault"); no `/dev/paudiog0`.
 3. Block `/dev/mem` (it would poke i.MX6 registers) and turn rbp's resulting `mmap(MAP_SHARED, fd=-1)` into an
    anonymous private mapping in a shim.
 4. DirectFB software mode: remove the `gal` gfxdriver and the `linux_input` driver; `system=fbdev`,
@@ -45,3 +46,24 @@ Pioneer's galcore). In the RX3 root file system as a chroot:
 - **Board signals**: the over-current GPIO fix and the cpuinfo board revision (see `NOTES.md`) are needed on any
   board; with no `/dev/gpiodrv` the GPIO fix simply isn't used.
 - **Firmware version**: all rbp addresses are for v1.20; another version needs them re-found.
+
+## Raspberry Pi 3B+ + Waveshare 7" HDMI LCD (C) 1024×600 (implemented)
+
+Route B is packaged in [`rx3-rpi/`](../rx3-rpi) (installer, Polish guide in
+[`README-RASPBERRY-PI.md`](../README-RASPBERRY-PI.md)):
+
+- Raspberry Pi OS Lite 32-bit + chroot of the RX3 rootfs (current 32-bit images may use an aarch64
+  kernel with 32-bit EL0); DirectFB `system=fbdev`, `no-hardware`, `disable-module=gal/linux_input`.
+  Works with legacy firmware `fbdev` and KMS `vc4drmfb` (`video=HDMI-A-1:1024x600@60` on cmdline).
+- `fbshim-rpi` presents a virtual 1280×800 RGB565 `/dev/fb0` to rbp and scales it to the real
+  1024×600 framebuffer (16/24/32 bpp); it also blocks `/dev/mem` and fixes `mmap(MAP_SHARED, fd=-1)`.
+  It must be first in `/etc/ld.so.preload` because it chains open/ioctl/close/mmap to `touchshim-rx3`.
+- `libg2d.so*` is replaced by the `g2dshim-rpi` stub (album-art G2D only) and Pioneer's Vivante DirectFB
+  module is renamed to `*.pioneer`.
+- `rx3-usb-daemon` replaces Pioneer's `/proc/udev_usb*` kernel queues: it maps Pi LAN9514 USB ports to
+  RX3 USB1/USB2, mounts FAT32/exFAT rekordbox sticks (`PIONEER/rekordbox/export.pdb`) under the chroot
+  `/media/<slot>/<dev>`, writes `umount` then `mount` to `/tmp/udev_*` FIFOs and re-notifies until
+  rbp has the slot's `export.pdb` open. It never writes `udev_usbctn*`.
+- `rx3-session` sets up the chroot mounts/device stand-ins (`/etc/mtab` → `/proc/mounts`, snd-seq and
+  vfat/exFAT nls modules loaded), starts `edb_streamd` and supervises `rbp`; the screen's USB-HID touch
+  is auto-mapped by `touchshim-rx3` (evdev ABS range, optional swap/invert).
