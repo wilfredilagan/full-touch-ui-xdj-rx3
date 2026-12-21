@@ -1,0 +1,1 @@
+isolcpus=3 consoleblank=0 vt.global_cursor_default=0 logo.nologo usbcore.autosuspend=-1 video=HDMI-A-1:1024x600@60

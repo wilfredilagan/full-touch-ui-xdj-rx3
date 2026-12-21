@@ -1,0 +1,14 @@
+[Unit]
+Description=XDJ-RX3 USB stick bridge (Raspberry Pi 3B+)
+After=local-fs.target rx3-session.service
+Wants=rx3-session.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/rx3-rpi
+ExecStart=/usr/bin/python3 /usr/local/sbin/rx3-usb-daemon
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

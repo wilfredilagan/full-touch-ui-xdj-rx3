@@ -53,6 +53,31 @@ Pioneer's kernel predates the QuadPlus. Symptoms and fixes:
 
 Addresses for all of this are `#define`s at the top of each shim (rbp v1.20).
 
+## Raspberry Pi 3B+ (Route B chroot)
+
+- No Vivante GPU: DirectFB software (`system=fbdev`, `no-hardware`, no `gal`, no `linux_input`); CPU load
+  is higher than on the Wandboard and the Pi 3B+ has 1 GB RAM.
+- rbp is hard-wired to a 1280×800 16-bit framebuffer; the Waveshare 7" HDMI LCD (C) (SKU 11199,
+  1024×600 IPS, USB-HID capacitive touch) is driven natively at 1024×600 (legacy: `hdmi_cvt=1024 600
+  60 6 0 0 0`/`framebuffer_*`; KMS/Bookworm: `video=HDMI-A-1:1024x600@60`). `fbshim-rpi` gives rbp a
+  virtual 1280×800 `/dev/fb0` and scales every frame in software to the real framebuffer (any mode,
+  16/24/32 bpp), so DirectFB never runs `FBIOPUT_VSCREENINFO`/`FBIOPAN_DISPLAY` on `vc4drmfb` or legacy
+  `fbdev`. It must be first in `/etc/ld.so.preload`; it chains open/ioctl/close/mmap to `touchshim-rx3`.
+- A current 32-bit Pi OS image may run a 64-bit (aarch64) kernel with 32-bit EL0; the chroot's armel
+  binaries and own loader still work. The installer tests `chroot $ROOT /bin/sh -c true` rather than
+  judging `uname -m`.
+- `libg2d` from Pioneer's rootfs is replaced by `g2dshim-rpi` (returns errors; rbp falls back for album
+  art), and `/dev/mem` is blocked with the `mmap(MAP_SHARED, fd=-1)` fix from Route B.
+- USB sticks: no Pioneer kernel `/proc/udev_usb*`; `rx3-usb-daemon` mounts FAT32/exFAT sticks under
+  `/opt/rx3/rootfs/media/usb{1,2}/<dev>` (mapped from Pi hub ports, default `1-1.1`/`1-1.2`), accepts
+  only sticks with `PIONEER/rekordbox/export.pdb`, sends `umount` then `mount` to the chroot
+  `/tmp/udev_*` FIFOs and re-notifies until rbp's fd shows `export.pdb` open. It never writes to
+  `udev_usbctn*`. `/etc/mtab` → `/proc/mounts`; `snd-seq` and vfat/exFAT nls modules are loaded on the
+  Pi at install and session start. `rbp-restart.sh` on the Pi only kills rbp; `rx3-session` restarts it.
+- Touch: `touchshim-rx3` reads the panel's evdev (hid-multitouch), auto-uses its ABS range, and in
+  `TSC_RPI=1` mode uses zero calibration offsets; swap/invert/offsets are tunable in
+  `/etc/default/rx3-rpi`. See [`README-RASPBERRY-PI.md`](../README-RASPBERRY-PI.md).
+
 ## On-screen buttons (uishim)
 
 rbp draws with DirectFB and presents each frame with the primary surface's `Flip`. uishim wraps that one function

@@ -7,8 +7,9 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 A hobby interoperability project: the player software from the Pioneer DJ **XDJ-RX3** firmware (`rbp`, v1.20)
-running on a **Wandboard QuadPlus** (same processor family as the XDJ-RX3) with a **7" HDMI touch screen** and a
-**DDJ-FLX4**. For XDJ-RX3 owners and enthusiasts — not a product and not a substitute for Pioneer DJ hardware.
+running on a **Wandboard QuadPlus** (same processor family as the XDJ-RX3) or a **Raspberry Pi 3B+** with a
+**7" HDMI touch screen** and a **DDJ-FLX4**. For XDJ-RX3 owners and enthusiasts — not a product and not a
+substitute for Pioneer DJ hardware.
 
 **Status:** working, in daily use.
 
@@ -44,6 +45,14 @@ card, and a full touch UI for the RX3 buttons the FLX4 doesn't have.
 | USB hub | UUGear MEGA4 (VIA VL817) | Per-port power; **needs its own 5 V supply** (cheap shared splitters caused dropouts). Ports: 1 = USB2, 2 = USB1, 3 = touch, 4 = FLX4 |
 | Music | USB sticks / SSD | rekordbox export (FAT32 or exFAT) |
 
+### Raspberry Pi 3B+ port
+
+A second target is **Raspberry Pi 3B+** with the **Waveshare 7" HDMI LCD (C)** 1024×600 IPS capacitive
+touch screen (SKU 11199, standard USB-HID touch). It runs Raspberry Pi OS Lite 32-bit with the RX3 root
+file system in a chroot ("route B" in `docs/PORTING.md`), software DirectFB on `fbdev` (no Vivante GPU),
+a 1280×800→1024×600 framebuffer scaler shim and a USB-stick bridge daemon. Files are in
+[`rx3-rpi/`](rx3-rpi/); **installation guide in Polish:** [`README-RASPBERRY-PI.md`](README-RASPBERRY-PI.md).
+
 ## How it works
 
 The board runs Pioneer's own RX3 software stack: their GPL kernel 3.0.101 ported to the Wandboard, Pioneer's
@@ -58,6 +67,9 @@ What the RX3's hardware would provide is supplied by four small `LD_PRELOAD` lib
 | `knobshim-flx4` | the RX3's buttons and knobs: DDJ-FLX4 MIDI → RX3 key codes, jog wheels, LEDs, level meters |
 | `audioshim-rx3` | the RX3's audio codec: rbp's outputs mixed into the FLX4's 4 channels; MONO SPLIT, MASTER CUE |
 | `uishim-rx3` | the RX3's physical buttons that the FLX4 doesn't have: drawn as touch buttons into rbp's frames |
+
+The Raspberry Pi port additionally uses `fbshim-rpi` (virtual 1280×800 framebuffer scaled to the
+1024×600 panel, `/dev/mem` blocked) and a `libg2d` stub; see [`README-RASPBERRY-PI.md`](README-RASPBERRY-PI.md).
 
 ## ✅ What's working
 
@@ -81,7 +93,9 @@ What the RX3's hardware would provide is supplied by four small `LD_PRELOAD` lib
   is dimmed so the mixer can't be handed to a PC that isn't there
 - **MIC input, BOOTH output** — the FLX4 has neither
 - **Jog display images** — the FLX4 has no jog screens
-- Other boards, screens and controllers: not yet — see [`docs/PORTING.md`](docs/PORTING.md)
+- Other boards, screens and controllers beyond the Raspberry Pi 3B+ + Waveshare 7" HDMI LCD (C)
+  port in [`rx3-rpi/`](rx3-rpi/) ([Polish install guide](README-RASPBERRY-PI.md)): not yet — see
+  [`docs/PORTING.md`](docs/PORTING.md)
 
 ## 🔄 Not tested
 
@@ -138,11 +152,13 @@ exFAT support.
 
 | Path | Contents |
 |---|---|
-| `rx3-rootfs/shims/` | the four shims, `hubtool`, `build-shims.sh` |
+| `rx3-rootfs/shims/` | the four shims, `fbshim-rpi`, `g2dshim-rpi`, `hubtool`, `build-shims.sh` |
 | `rx3-rootfs/` | board scripts, DirectFB config, u-boot env, SD image builder |
+| `rx3-rpi/` | Raspberry Pi 3B+ + Waveshare 1024×600 port: installer, chroot runtime, USB daemon, systemd units |
 | `rx3-kernel/`, `rx3-uboot/` | kernel port patch (GPL) + Dockerfile, u-boot config |
 | `tools/` | button-label generator, deploy and ssh helpers |
-| [`docs/BUILD.md`](docs/BUILD.md) | how to build it (tested once from a fresh clone; you supply the firmware and Pioneer's GPL source) |
+| [`README-RASPBERRY-PI.md`](README-RASPBERRY-PI.md) | instalacja na Raspberry Pi 3B+ (po polsku) |
+| [`docs/BUILD.md`](docs/BUILD.md) | how to build the Wandboard image (tested once from a fresh clone; you supply the firmware and Pioneer's GPL source) |
 | [`docs/NOTES.md`](docs/NOTES.md) | the non-obvious facts: kernel fixes, gotchas, what the shims supply |
 | [`docs/PORTING.md`](docs/PORTING.md) | adapting it to another board, screen or controller |
 

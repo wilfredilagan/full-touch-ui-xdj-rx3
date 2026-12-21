@@ -55,6 +55,9 @@ extracted `rootfs/lib` into `rx3-rootfs/sysroot-lib/`, then:
 ```sh
 rx3-rootfs/shims/build-shims.sh touchshim-rx3 knobshim-flx4 audioshim-rx3 uishim-rx3 hubtool
 ```
+For the Raspberry Pi 3B+ port also build `fbshim-rpi` and `g2dshim-rpi`:
+`rx3-rootfs/shims/build-shims.sh touchshim-rx3 knobshim-flx4 audioshim-rx3 uishim-rx3 fbshim-rpi g2dshim-rpi`
+(see [`README-RASPBERRY-PI.md`](../README-RASPBERRY-PI.md), Polish).
 
 ## 5. dropbear (ssh)
 

@@ -11,6 +11,12 @@ say "restart"
 rm -f /tmp/knobshim.usb1stuck                   # knobshim test switch for the STUCK button: one-shot
 P=$(pidof rbp) && kill -9 $P
 for i in 1 2 3 4 5 6 7 8 9 10; do pidof rbp >/dev/null || break; sleep 1; done
+# Raspberry Pi port (rx3-rpi/rx3-session.sh owns the rbp process and re-announces the
+# sticks + selects USB1 20 s after it starts): just stop rbp and let the supervisor restart it.
+if [ -f /root/wand/rpi-mode ]; then
+	say "rpi mode: supervisor will restart rbp"
+	exit 0
+fi
 cd /root/pdj
 (EDB_BIN=/usr/bin FLX_VERBOSE=1 exec /root/pdj/rbp -r >/root/wand/rbp.log 2>&1) &
 say "rbp started"
@@ -21,7 +27,7 @@ sleep 20
 for n in usb1 usb2; do
 	for d in $(grep -o " /media/$n/[^ ]*" /proc/mounts); do echo -n "mount $d" > /tmp/udev_$n; say "announced $d"; done
 done
-if grep -q ' /media/usb1/' /proc/mounts; then
+if grep -q '/media/usb1/' /proc/mounts; then
 	for i in $(seq 1 45); do [ "$(det_usb1)" = 2 ] && break; sleep 2; done
 	if [ "$(det_usb1)" = 2 ]; then printf '0x0209 9 1\n' > /tmp/flx4-inject; say "USB1 registered, selected"
 	else say "USB1 still not registered"; fi

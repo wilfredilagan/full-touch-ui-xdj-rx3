@@ -1,0 +1,21 @@
+[Unit]
+Description=XDJ-RX3 rbp player (Raspberry Pi 3B+ chroot)
+Documentation=file:///opt/rx3/README-RASPBERRY-PI.md
+After=local-fs.target
+Before=getty.target
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/rx3-rpi
+ExecStart=/usr/local/sbin/rx3-session
+Restart=always
+RestartSec=5
+# Stop rbp with SIGKILL only: SIGTERM makes the RX3 userspace reboot the unit.
+KillMode=control-group
+KillSignal=SIGKILL
+TimeoutStopSec=5
+SendSIGKILL=yes
+
+[Install]
+WantedBy=multi-user.target
