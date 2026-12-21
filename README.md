@@ -158,6 +158,7 @@ exFAT support.
 | `rx3-kernel/`, `rx3-uboot/` | kernel port patch (GPL) + Dockerfile, u-boot config |
 | `tools/` | button-label generator, deploy and ssh helpers |
 | [`README-RASPBERRY-PI.md`](README-RASPBERRY-PI.md) | instalacja na Raspberry Pi 3B+ (po polsku) |
+| [`screens/`](screens/) | screenshots: original Wandboard UI + Raspberry Pi 3B+ / Waveshare 1024×600 simulations and QEMU fb output |
 | [`docs/BUILD.md`](docs/BUILD.md) | how to build the Wandboard image (tested once from a fresh clone; you supply the firmware and Pioneer's GPL source) |
 | [`docs/NOTES.md`](docs/NOTES.md) | the non-obvious facts: kernel fixes, gotchas, what the shims supply |
 | [`docs/PORTING.md`](docs/PORTING.md) | adapting it to another board, screen or controller |

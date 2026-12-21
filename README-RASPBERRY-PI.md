@@ -58,6 +58,20 @@ evdev (1024×600) na layout 1280×800 przez `touchshim-rx3`.
 
 ---
 
+## Zrzuty ekranu i wizualizacje
+
+W katalogu [`screens/`](screens/) są schemat połączeń oraz symulacje obrazu z ekranu 1280×800 na
+Waveshare 1024×600 (ten sam algorytm co `fbshim-rpi`) i wyniki testu QEMU ARM32:
+
+![Schemat połączeń Raspberry Pi 3B+ + Waveshare](screens/rpi-waveshare-wiring.png)
+
+![Symulacja UI 1024×600](screens/deck-screen-rpi-1024x600-nearest.png)
+
+Opis pochodzenia plików: [`screens/README.md`](screens/README.md). Prawdziwe zdjęcie/zrzut z fizycznego
+Pi 3B+ warto dodać tam po pierwszym uruchomieniu na sprzęcie.
+
+---
+
 ## 3. Potrzebny sprzęt
 
 | Element | Uwagi |
